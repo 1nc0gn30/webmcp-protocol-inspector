@@ -582,6 +582,22 @@
     // Run initial audit on load
     window.addEventListener('DOMContentLoaded', auditLocal);
   </script>
-  <script src="/assets/sovereign-upgrade.js" defer></script>
+  
+
+  <script src="/sovereign_tutorial.js"></script>
+  <script>
+    window.addEventListener("DOMContentLoaded", function() {
+      if (window.createSovereignTutorial) {
+        window.createSovereignTutorial({
+          toolId: "webmcp-protocol-inspector",
+          toolName: "WebMCP Protocol Suite",
+          tagline: "Client-side Model Context Protocol inspector and JSON-RPC message debugger!",
+          accentColor: "#3B82F6",
+          steps: [{"icon": "\ud83d\udd0c", "title": "The Universal Agent Protocol", "desc": "Inspect raw JSON-RPC 2.0 messages passing between client applications and MCP servers."}, {"icon": "\u26a1", "title": "Test Tools in Real Time", "desc": "Trigger tool calls, inspect schemas, and verify return payloads with live request-response panels."}, {"icon": "\ud83d\udc1e", "title": "Protocol Compliance Audit", "desc": "Catches invalid JSON formatting, missing required parameters, and schema mismatches instantly."}]
+        });
+      }
+    });
+  </script>
+
 </body>
 </html>
