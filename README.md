@@ -59,7 +59,7 @@ python3 server.py --port 8142
 
 ## Attribution & Authorship
 
-Engineered by **1nc0gn30 • NullAI** ([@1nc0gn30](https://github.com/1nc0gn30)) • NullAI Platform & Research.
+Engineered by **Neal Frazier Tech (@1nc0gn30) • NullAI Platform** ([GitHub](https://github.com/NullAITech/zoth-studio-v2) · [https://nullai.tech](https://nullai.tech)).
 
 ---
 
