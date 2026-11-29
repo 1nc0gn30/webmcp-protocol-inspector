@@ -88,7 +88,63 @@ SAMPLE_PRESETS = [
     }
 ]
 
+_TRUSTED_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+# Max JSON request body: 1 MiB. Anything larger is a 413, never read fully.
+_MAX_JSON_BODY = 1_048_576
+
+
+class _BadInput(ValueError):
+    """Malformed user input that must surface as HTTP 400 (never 500)."""
+
+
+def _is_trusted_host(value) -> bool:
+    """True only for loopback Host headers (DNS-rebinding guard)."""
+    if not value:
+        return False
+    host = str(value).split("@")[-1].split(",")[0].strip()
+    if host.startswith("["):
+        return host[1:].split("]")[0].lower() in _TRUSTED_HOSTS
+    try:
+        import ipaddress as _ip
+        candidate = host.split(":")[0] if host.count(":") == 1 and "." in host else host
+        if _ip.ip_address(candidate).is_loopback:
+            return True
+    except ValueError:
+        pass
+    return host.split(":")[0].strip().lower() in _TRUSTED_HOSTS
+
+
+def _is_local_origin(origin) -> bool:
+    """True for no Origin (non-browser clients) or a localhost origin."""
+    if not origin:
+        return True
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(origin)
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and (u.hostname or "") in _TRUSTED_HOSTS
+
+
+def _cors_origin(handler) -> str:
+    origin = handler.headers.get("Origin")
+    return origin if origin and _is_local_origin(origin) else "http://127.0.0.1"
+
+
+def _safe_rel(raw: str) -> str:
+    """Request path -> safe relative path; '' if it tries to climb out."""
+    from urllib.parse import unquote
+    rel = unquote(str(raw or "")).replace("\\", "/").lstrip("/")
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts) or ":" in (parts[0] if parts else ""):
+        return ""
+    return "/".join(parts)
+
+
 def audit_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(schema, dict):
+        schema = {}
     score = 100
     warnings = []
     
@@ -136,25 +192,81 @@ def audit_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 class WebMcpHandler(BaseHTTPRequestHandler):
+    server_version = "WebMcp"
+
+    def end_headers(self):
+        # Hardened on every response. No X-Frame-Options on purpose: it cannot
+        # express an allowlist and SAMEORIGIN would break the first-party
+        # Studio embed on :3000; the CSP frame-ancestors allowlist is the policy.
+        # NOTE: script/style 'unsafe-inline' covers this page's own first-party
+        # app logic (audited: no eval, no remote code, scripts same-origin).
+        # Google Fonts allowlisted for Space Grotesk / Syne / Roboto Mono.
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "img-src 'self' data:; "
+            "font-src 'self' data: https://fonts.gstatic.com; "
+            "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
+            "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000 http://127.0.0.1:* http://localhost:* https://zoth.nullai.tech; "
+            "base-uri 'self'; "
+            "object-src 'none'"
+        )
+        super().end_headers()
+
+    def _deny_non_loopback_host(self) -> bool:
+        """Reject DNS-rebinding style Host headers with 403. True when denied."""
+        if not _is_trusted_host(self.headers.get("Host", "")):
+            body = b'{"error": "Forbidden: non-loopback Host header"}'
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        return False
+
+    def _deny_evil_origin(self) -> bool:
+        """Reject cross-origin browser POSTs with JSON 403."""
+        if not _is_local_origin(self.headers.get("Origin")):
+            body = b'{"error": "cross-origin request blocked"}'
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        return False
+
     def send_json(self, data: Any, status: int = 200) -> None:
         raw = json.dumps(data, indent=2).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", _cors_origin(self))
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
         self.wfile.write(raw)
 
     def do_OPTIONS(self) -> None:
+        if self._deny_non_loopback_host():
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", _cors_origin(self))
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self) -> None:
+        if self._deny_non_loopback_host():
+            return
         url_path = self.path.split("?")[0]
 
         if url_path in ("/health", "/api/health"):
@@ -172,13 +284,19 @@ class WebMcpHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "ok", "presets": SAMPLE_PRESETS})
             return
 
-        # Static serving
-        clean_path = url_path.lstrip("/")
-        if not clean_path:
-            clean_path = "index.html"
-
-        file_path = (PUBLIC_DIR / clean_path).resolve()
-        if not str(file_path).startswith(str(PUBLIC_DIR)) or not file_path.is_file():
+        # Static serving (traversal-safe: unquote, drop '..'/absolute/drive
+        # segments, resolve() containment with separator check; no listings).
+        rel = _safe_rel(url_path)
+        file_path = None
+        if rel:
+            try:
+                base = PUBLIC_DIR.resolve()
+                candidate = (base / rel).resolve()
+                if str(candidate).startswith(str(base) + os.sep) and candidate.is_file():
+                    file_path = candidate
+            except (OSError, RuntimeError):
+                file_path = None
+        if file_path is None:
             fallback = PUBLIC_DIR / "index.html"
             if fallback.is_file():
                 file_path = fallback
@@ -193,25 +311,45 @@ class WebMcpHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", f"{mime_type}; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Origin", _cors_origin(self))
+            self.send_header("Vary", "Origin")
             self.end_headers()
             self.wfile.write(content)
         except Exception as e:
-            self.send_error(500, f"Internal Error: {e}")
+            print(f"[WARN] static read failed: {e}", file=sys.stderr)
+            self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
+        if self._deny_non_loopback_host():
+            return
+        if self._deny_evil_origin():
+            return
         url_path = self.path.split("?")[0]
 
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            body_bytes = self.rfile.read(length)
-            body = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
-        except Exception as e:
-            self.send_json({"status": "error", "message": f"Malformed JSON request: {e}"}, status=400)
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length < 0:
+            length = 0
+        if length > _MAX_JSON_BODY:
+            self.send_json({"status": "error", "message": "Request body too large (max 1 MiB)"}, status=413)
+            return
+        try:
+            body_bytes = self.rfile.read(length) if length else b"{}"
+            body = json.loads(body_bytes.decode("utf-8").strip() or "{}")
+        except (UnicodeDecodeError, ValueError):
+            self.send_json({"status": "error", "message": "Malformed JSON request"}, status=400)
+            return
+        if not isinstance(body, dict):
+            self.send_json({"status": "error", "message": "JSON body must be an object"}, status=400)
             return
 
         if url_path in ("/api/inspect", "/api/audit"):
             schema = body.get("schema") or body
+            if not isinstance(schema, dict):
+                self.send_json({"status": "error", "message": "Field 'schema' must be an object"}, status=400)
+                return
             audit = audit_schema(schema)
             self.send_json({
                 "status": "ok",
@@ -223,7 +361,7 @@ class WebMcpHandler(BaseHTTPRequestHandler):
 
         if url_path == "/api/rpc/simulate":
             # Simulate JSON-RPC 2.0 dispatch
-            method = body.get("method", "tools/call")
+            method = str(body.get("method", "tools/call"))[:256]
             params = body.get("params", {})
             msg_id = body.get("id", 1)
             
