@@ -362,6 +362,7 @@
           <button class="btn-preset active" onclick="loadPreset(0)">Solana Tip</button>
           <button class="btn-preset" onclick="loadPreset(1)">Stripe Coffee</button>
           <button class="btn-preset" onclick="loadPreset(2)">System Diagnostics</button>
+          <button class="btn-preset" id="btn-copy-preset" type="button" title="Copy shareable preset link" style="border-style:dashed">⧉ Copy Preset Link</button>
         </div>
         <textarea id="schemaInput" rows="14" oninput="auditLocal()">{
   "name": "solana_tip_transfer",
@@ -427,6 +428,7 @@
     Engineered by Neal Frazier Tech (<a href="https://github.com/NullAITech/zoth-studio-v2" target="_blank" rel="noopener noreferrer" style="color:var(--gold);">@1nc0gn30</a>) • <a href="https://nullai.tech" target="_blank" rel="noopener noreferrer" style="color:var(--gold);">NullAI Platform</a> • ZothOS Sovereign Arsenal
   </footer>
 
+  <script src="webmcp_share.js"></script>
   <script>
     const presets = [
       {
@@ -482,9 +484,11 @@
     ];
 
     function loadPreset(idx) {
-      document.querySelectorAll('.btn-preset').forEach((b, i) => {
+      // Scoped to the preset bar so the theme toggle and copy-link button
+      // (also .btn-preset) are never mis-indexed.
+      document.querySelectorAll('.preset-bar .btn-preset:not(#btn-copy-preset)').forEach((b, i) => {
         if (i === idx) b.classList.add('active');
-        else if (i < 3) b.classList.remove('active');
+        else b.classList.remove('active');
       });
       const p = presets[idx];
       document.getElementById('schemaInput').value = JSON.stringify({
@@ -579,8 +583,57 @@
       if (btn) btn.textContent = next === 'light' ? '🌙 Dark Mode' : '☀️ Light Mode';
     }
 
+    // Shareable preset links (?preset=0|1|2). Prefill only — pure client-side render.
+    function buildPresetLink() {
+      const q = (typeof WebmcpShare !== 'undefined') ? WebmcpShare.buildPresetQuery(currentPresetIdx()) : '';
+      return window.location.origin + window.location.pathname + q;
+    }
+    function currentPresetIdx() {
+      const btns = Array.prototype.slice.call(document.querySelectorAll('.preset-bar .btn-preset:not(#btn-copy-preset)'));
+      return btns.findIndex(b => b.classList.contains('active'));
+    }
+    function applyPresetViewFromURL() {
+      if (window.__presetViewConsumed || typeof WebmcpShare === 'undefined') return;
+      window.__presetViewConsumed = true;
+      const v = WebmcpShare.parsePresetView(window.location.search || '');
+      if (v && typeof v.preset === 'number') loadPreset(v.preset);
+    }
+    function fallbackCopyPresetLink(link, done) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e) { /* clipboard unavailable; link still built */ }
+      if (done) done();
+    }
+
     // Run initial audit on load
-    window.addEventListener('DOMContentLoaded', auditLocal);
+    window.addEventListener('DOMContentLoaded', () => {
+      auditLocal();
+      const btnCopyPreset = document.getElementById('btn-copy-preset');
+      if (btnCopyPreset) {
+        btnCopyPreset.addEventListener('click', () => {
+          const link = buildPresetLink();
+          const done = () => {
+            const orig = btnCopyPreset.textContent;
+            btnCopyPreset.textContent = '✓ Preset link copied';
+            setTimeout(() => { btnCopyPreset.textContent = orig; }, 1600);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(link).then(done).catch(() => fallbackCopyPresetLink(link, done));
+          } else {
+            fallbackCopyPresetLink(link, done);
+          }
+        });
+      }
+      try { applyPresetViewFromURL(); } catch (e) { /* default Solana preset already loaded */ }
+    });
   </script>
   
 
